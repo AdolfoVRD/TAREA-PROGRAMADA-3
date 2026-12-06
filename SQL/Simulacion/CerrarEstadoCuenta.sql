@@ -1,7 +1,8 @@
 USE CuentaAhorro;
 GO
 CREATE OR ALTER PROCEDURE dbo.SpCerrarEstadoCuenta
-    @inIdEstadoCuenta INT
+    @inIdEstadoCuenta INT,
+    @outResultCode INT OUTPUT
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -64,43 +65,69 @@ BEGIN
         
 
         -- Intereses sobre el saldo mínimo, tasa anual dividida entre 12
-        SET @Monto = CAST(ROUND(@SaldoMinimo * @Tasa / 100.0 / 12.0, 2) AS DECIMAL(12,2));
-        IF @Monto > 0
-            EXEC dbo.SpInsertarMovimiento @NumeroCuenta, @IdInteres, @FechaFin, @Monto,
-                 N'Intereses mensuales', 1, @Aplicado OUTPUT;
+        INSERT INTO @Candidatos (Secuencia, Nombre, Monto, Descripcion)
+        VALUES (1, 'Intereses Mensuales', CAST(ROUND(@SaldoMinimo * @Tasa / 100.0 / 12.0, 2) AS DECIMAL(12,2)), N'Intereses mensuales');
 
         -- Exceso de operaciones en cajero automático
-        IF @CantATM > @MaxATM
-        BEGIN
-            SET @Monto = (@CantATM - @MaxATM) * @ComisionATM;
-            EXEC dbo.SpInsertarMovimiento @NumeroCuenta, @IdComisionATM, @FechaFin, @Monto,
-                 N'Comisión por exceso de operaciones en cajero automático', 1, @Aplicado OUTPUT;
-        END
+        INSERT INTO @Candidatos (Secuencia, Nombre, Monto, Descripcion)
+        VALUES (2, 'Comision Exceso ATM', CASE WHEN @CantATM > @MaxATM THEN (@CantATM - @MaxATM) * @ComisionATM ELSE 0 END,
+                N'Comisión por exceso de operaciones en cajero automático');
 
         -- Exceso de operaciones en humano
-        IF @CantHumano > @MaxHumano
-        BEGIN
-            SET @Monto = (@CantHumano - @MaxHumano) * @ComisionHumano;
-            EXEC dbo.SpInsertarMovimiento @NumeroCuenta, @IdComisionHumano, @FechaFin, @Monto,
-                 N'Comisión por exceso de operaciones en humano', 1, @Aplicado OUTPUT;
-        END
+        INSERT INTO @Candidatos (Secuencia, Nombre, Monto, Descripcion)
+        VALUES (3, 'Comision Exceso Ventana', CASE WHEN @CantHumano > @MaxHumano THEN (@CantHumano - @MaxHumano) * @ComisionHumano ELSE 0 END,
+                N'Comisión por exceso de operaciones en humano');
 
         -- Multa si el saldo estuvo por debajo del mínimo permitido
-        IF @SaldoMinimo < @SaldoMinPermitido
-            EXEC dbo.SpInsertarMovimiento @NumeroCuenta, @IdMulta, @FechaFin, @Multa,
-                 N'Multa por saldo mínimo', 1, @Aplicado OUTPUT;
+        INSERT INTO @Candidatos (Secuencia, Nombre, Monto, Descripcion)
+        VALUES (4, 'Multa Saldo Minimo', CASE WHEN @SaldoMinimo < @SaldoMinPermitido THEN @Multa ELSE 0 END,
+                N'Multa por saldo mínimo');
 
         -- Cargo por servicio
-        EXEC dbo.SpInsertarMovimiento @NumeroCuenta, @IdCargo, @FechaFin, @CargoMensual,
-             N'Cargo por servicio mensual', 1, @Aplicado OUTPUT;
+        INSERT INTO @Candidatos (Secuencia, Nombre, Monto, Descripcion)
+        VALUES (5, 'Cargo Servicio Mensual', @CargoMensual, N'Cargo por servicio mensual');
 
-        -- Cierra el estado actual
-        UPDATE dbo.#EstadosCuentaCierre
-        SET EstaAbierto = 0
-        WHERE IdEstadoCuenta = @inIdEstadoCuenta;
+        DELETE FROM @Candidatos WHERE Monto <= 0;
 
-        -- Abre el siguiente
-        DECLARE @SaldoActual DECIMAL(12,2) = (SELECT Saldo FROM dbo.Cuenta WHERE NumeroCuenta = @NumeroCuenta);
+        IF EXISTS (SELECT 1
+                   FROM @Candidatos candidato
+                   LEFT JOIN dbo.Tipos_Movimiento tipo ON tipo.Nombre = candidato.Nombre
+                   WHERE tipo.Id IS NULL)
+        BEGIN
+            INSERT INTO dbo.ErrorLog (Mensaje, CodigoError)
+            VALUES (CONCAT(N'No se pudo registrar el movimiento de cierre del estado de cuenta ', @inIdEstadoCuenta), 50001);
+            SET @outResultCode = 50001;
+            RETURN;
+        END
+
+        DECLARE @Cierre TABLE
+        (
+            Secuencia INT PRIMARY KEY,
+            IdTipoMovimiento INT NOT NULL,
+            Monto DECIMAL(12,2) NOT NULL,
+            Descripcion NVARCHAR(256) NOT NULL,
+            NuevoSaldo DECIMAL(12,2) NOT NULL
+        );
+
+        INSERT INTO @Cierre (Secuencia, IdTipoMovimiento, Monto, Descripcion, NuevoSaldo)
+        SELECT candidato.Secuencia,
+               tipo.Id,
+               candidato.Monto,
+               candidato.Descripcion,
+               @Saldo + SUM(CASE WHEN tipo.Accion = 'Credito' THEN candidato.Monto ELSE -candidato.Monto END)
+                        OVER (ORDER BY candidato.Secuencia ROWS UNBOUNDED PRECEDING)
+        FROM @Candidatos candidato
+        JOIN dbo.Tipos_Movimiento tipo ON tipo.Nombre = candidato.Nombre;
+
+        DECLARE @SaldoFinal DECIMAL(12,2) = ISNULL((SELECT TOP 1 cierre.NuevoSaldo FROM @Cierre cierre ORDER BY cierre.Secuencia DESC), @Saldo);
+        DECLARE @SaldoMinimoFinal DECIMAL(12,2) = ISNULL(
+            (SELECT CASE
+                        WHEN @SaldoInicial = 0 AND @HayMovimientos = 0 THEN MIN(cierre.NuevoSaldo)
+                        WHEN MIN(cierre.NuevoSaldo) < @SaldoMinimo THEN MIN(cierre.NuevoSaldo)
+                        ELSE @SaldoMinimo
+                    END
+             FROM @Cierre cierre), @SaldoMinimo);
+
         DECLARE @NuevoInicio DATE = DATEADD(DAY, 1, @FechaFin);
         DECLARE @NuevoFin DATE = DATEADD(MONTH, DATEDIFF(MONTH, @FechaCreacion, @FechaFin) + 1, @FechaCreacion);
 

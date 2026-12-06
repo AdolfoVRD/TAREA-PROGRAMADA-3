@@ -44,7 +44,16 @@ FROM @xml.nodes('/Operaciones/FechaOperacion') AS tablaDias(dia);
 -- Se crea una tabla temporal para almacenar los movimientos del día
 CREATE TABLE #MovimientosDia
 (
-    IdTemporal INT IDENTITY(1,1) PRIMARY KEY,
+    IdMovimientoXml INT IDENTITY(1,1) PRIMARY KEY,
+    Fecha DATE NOT NULL,
+    NumeroCuenta VARCHAR(64) NOT NULL,
+    NombreTipo VARCHAR(64) NOT NULL,
+    Monto DECIMAL(12,2) NOT NULL,
+    Descripcion NVARCHAR(256)
+);
+CREATE TABLE #Movimientos 
+(
+    IdMovimientoXml INT IDENTITY(1,1) PRIMARY KEY,
     Fecha DATE NOT NULL,
     NumeroCuenta VARCHAR(64) NOT NULL,
     NombreTipo VARCHAR(64) NOT NULL,
@@ -113,11 +122,7 @@ BEGIN
                 @inIdEstadoCuenta = @IdEstadoCuenta,
                 @outResultCode = @outResultado OUTPUT;
         END;
-        
-    BEGIN TRANSACTION;
-        -- Se procesan los movimientos del día
-        -- Primero se insertan en la tabla temporal #MovimientosDia desde el xml
-       TRUNCATE TABLE #MovimientosDia;
+        TRUNCATE TABLE #MovimientosDia;
        INSERT INTO #MovimientosDia
         (
             Fecha,
@@ -135,62 +140,32 @@ BEGIN
         FROM @xml.nodes('/Operaciones/FechaOperacion') AS F(N)
         CROSS APPLY F.N.nodes('Movimientos') AS M(N)
         WHERE F.N.value('@Fecha', 'DATE') = @Fecha;
-
-        DECLARE @Posicion INT = 1;
-        DECLARE @Cantidad INT;
-        DECLARE @NumeroCuenta VARCHAR(64);
-        DECLARE @NombreTipo VARCHAR(64);
-        DECLARE @Monto DECIMAL(12,2);
-        DECLARE @Descripcion NVARCHAR(256);
-
-        -- Se establece el limite para el while
-        SELECT @Cantidad = COUNT(*)
+        
+    BEGIN TRANSACTION;
+        -- Se insertan las tablas temporales a las tablas reales
+        INSERT INTO dbo.Movimiento (Fecha, NumeroCuenta, Monto, Descripcion)
+        SELECT Fecha, NumeroCuenta, Monto, Descripcion
         FROM #MovimientosDia;
-
-        -- Se procesan los movimientos del día en orden
-        WHILE @Posicion <= @Cantidad
-            BEGIN
-
-                SELECT
-                    @NumeroCuenta = NumeroCuenta,
-                    @NombreTipo = NombreTipo,
-                    @Monto = Monto,
-                    @Descripcion = Descripcion
-                FROM #MovimientosDia
-                WHERE IdTemporal = @Posicion;
-
-                EXEC dbo.SpAplicarMovimiento
-                    @inNumeroCuenta = @NumeroCuenta,
-                    @inNombreTipo = @NombreTipo,
-                    @inFecha = @Fecha,
-                    @inMonto = @Monto,
-                    @inDescripcion = @Descripcion;
-
-                SET @Posicion = @Posicion + 1;
-
-            END;
-
-            
-            COMMIT TRANSACTION;
-
-            -- Pasar al siguiente día
-            PRINT 'Se ha procesado el día: ' + CAST(@Fecha AS NVARCHAR(10));
-            SET @Fecha = DATEADD(DAY, 1, @Fecha);
+        
+    COMMIT TRANSACTION;
+        PRINT 'Se ha procesado el día: ' + CAST(@Fecha AS NVARCHAR(10))
+        -- Pasar al siguiente día
+        SET @Fecha = DATEADD(DAY, 1, @Fecha);
     END TRY
     BEGIN CATCH
         IF @@TRANCOUNT > 0 ROLLBACK;
         PRINT 'Error al procesar el día: ' + CAST(@Fecha AS NVARCHAR(10)) + '. Se ha hecho rollback de la transacción.';
-        DROP TABLE IF EXISTS #MovimientosDia ;
-        DROP TABLE IF EXISTS #EstadosCuentaCierre;
+        DELETE FROM #MovimientosDia;
+        DELETE FROM #EstadosCuentaCierre;
         INSERT INTO dbo.ErrorLog (Fecha, Mensaje, CodigoError, StackTrace)
         VALUES (GETDATE(), 'Error al procesar el día: ' + CAST(@Fecha AS NVARCHAR(10)), 500001,
             CONCAT(ERROR_PROCEDURE(), ' - Linea:', ERROR_LINE(), ' - ', ERROR_SEVERITY(), ' - ', ERROR_STATE()));
         
         BREAK;
-    END CATCH
+    END CATCH;
 END;
-DROP TABLE IF EXISTS #MovimientosDia;
-DROP TABLE IF EXISTS #EstadosCuentaCierre;
+DELETE FROM #MovimientosDia;
+DELETE FROM #EstadosCuentaCierre;
 GO
 SELECT * FROM dbo.ErrorLog ORDER BY Fecha DESC;
 

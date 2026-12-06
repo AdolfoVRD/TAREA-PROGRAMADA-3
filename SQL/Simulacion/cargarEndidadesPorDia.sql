@@ -3,11 +3,13 @@ GO
 
 CREATE OR ALTER PROCEDURE dbo.SpCargarEntidadesDia
     @inXml XML,
-    @inFecha DATE
+    @inFecha DATE,
+    @outResultCode INT OUTPUT
 AS
 BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT ON;
+    SET @outResultCode = 0;
     BEGIN TRY
         -- Saca del XML solo el nodo de la fecha pedida
         DECLARE @FechaTexto VARCHAR(10) = CONVERT(VARCHAR(10), @inFecha, 23);

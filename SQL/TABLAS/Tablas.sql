@@ -6,6 +6,7 @@ DROP TABLE IF EXISTS dbo.Parentezco;
 DROP TABLE IF EXISTS dbo.Tipo_Cuenta_Ahorros;
 DROP TABLE IF EXISTS dbo.Tipos_Movimiento;
 DROP TABLE IF EXISTS dbo.TipoOpreacionesBitacora;
+DROP TABLE IF EXISTS dbo.ErrorLog;
 
 CREATE TABLE dbo.Tipos_Doc(
     Id INT PRIMARY KEY,
