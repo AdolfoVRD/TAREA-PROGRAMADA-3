@@ -148,8 +148,11 @@ BEGIN
             SET @Fecha = DATEADD(DAY, 1, @Fecha);
     END TRY
     BEGIN CATCH
+        INSERT INTO dbo.ErrorLog (Fecha, Mensaje, CodigoError, StackTrace)
+        VALUES (GETDATE(), ERROR_MESSAGE(), 500001, ERROR_PROCEDURE() + ' - ' + ERROR_LINE() + ' - ' + ERROR_SEVERITY() + ' - ' + ERROR_STATE());
+        
         IF @@TRANCOUNT > 0 ROLLBACK;
-        PRINT 'Error en la fecha: ' + CAST(@Fecha AS NVARCHAR(10)) + ' - ' + ERROR_MESSAGE();
+        
         BREAK;
     END CATCH
 END;

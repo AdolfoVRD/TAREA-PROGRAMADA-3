@@ -52,3 +52,11 @@ CREATE TABLE dbo.TipoOpreacionesBitacora(
     Nombre VARCHAR(64) NOT NULL
 );
 GO
+
+CREATE TABLE dbo.ErrorLog(
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    Fecha DATETIME NOT NULL DEFAULT GETDATE(),
+    Mensaje NVARCHAR(MAX) NOT NULL,
+    CodigoError NVARCHAR(256) NULL,
+    StackTrace NVARCHAR(MAX) NULL
+);
