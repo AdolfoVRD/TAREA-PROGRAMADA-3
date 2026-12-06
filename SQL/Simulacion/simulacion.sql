@@ -3,22 +3,19 @@ SET XACT_ABORT ON;
 SET NOCOUNT ON;
 
 
---CREATE MASTER KEY
---ENCRYPTION BY PASSWORD = 'Adminbd3tareabd3!';
+--ALTER MASTER KEY
+--REGENERATE WITH ENCRYPTION BY PASSWORD = 'Adminbd3tareabd3!';
 
 
---CREATE DATABASE SCOPED CREDENTIAL CredencialBlob
---WITH
---    IDENTITY = 'SHARED ACCESS SIGNATURE',
---    SECRET = 'sp=racwdli&st=2026-11-19T06:21:30Z&se=2026-11-29T14:36:30Z&spr=https&sv=2026-02-06&sr=c&sig=VxDV6h01lDaUNpBttx0R9IWpiUmkqJQcdp%2BkH7zhVu8%3D';
+--ALTER DATABASE SCOPED CREDENTIAL CredencialBlob
+--WITH IDENTITY = 'SHARED ACCESS SIGNATURE',
+--     SECRET = 'sp=r&st=2026-12-06T19:40:02Z&se=2026-12-07T03:55:02Z&spr=https&sv=2026-02-06&sr=c&sig=M%2BIjQV0jD5A51RUWnjMeUEXjCnDrtVUfhzpynJzgaEg%3D';
 
 
---CREATE EXTERNAL DATA SOURCE FuenteBlob
---WITH (
---    TYPE = BLOB_STORAGE,
+--ALTER EXTERNAL DATA SOURCE FuenteBlob
+--SET
 --    LOCATION = 'https://tareabd3.blob.core.windows.net/tareabd3',
---    CREDENTIAL = CredencialBlob
---);
+--    CREDENTIAL = CredencialBlob;
 
 SELECT
     name,
@@ -54,19 +51,73 @@ CREATE TABLE #MovimientosDia
     Monto DECIMAL(12,2) NOT NULL,
     Descripcion NVARCHAR(256)
 );
+-- Se crea una tabla temporal para almacenar los estados de cuenta que se cerrarán al final del día
+CREATE TABLE #EstadosCuentaCierre
+(
+    IdEstadoCuenta INT IDENTITY(1,1) PRIMARY KEY,
+    NumeroCuenta VARCHAR(64) NOT NULL,
+    fechaInicio DATE NOT NULL,
+    fechafin DATE NOT NULL,
+    saldoinicial DECIMAL(12,2) NOT NULL,
+    saldoMinimo DECIMAL(12,2) NOT NULL,
+    saldo_final DECIMAL(12,2) NOT NULL,
+    cantOpATM INT NOT NULL DEFAULT 0,
+    cantOpHumano INT NOT NULL DEFAULT 0,
+    cantOpSinpe INT NOT NULL DEFAULT 0,
+    EstaAbierto BIT NOT NULL DEFAULT 1,
+    
 
+);
 -- Comienza el proceso desde la fecha siguiente
+DECLARE @outResultado INT;
 WHILE @Fecha <= @FechaFin
 BEGIN
     BEGIN TRY
-        BEGIN TRANSACTION;
+        PRINT 'Procesando el día: ' + CAST(@Fecha AS NVARCHAR(10));
         --- Se crean Personas, cuentas, beneficiarios, usuarios y permisos del día
         EXEC dbo.SpCargarEntidadesDia
-            @xml, @Fecha;
+            @xml, @Fecha,
+            @outResultado OUTPUT;
 
+        DECLARE @IdEstadoCuenta INT;
+        
+        INSERT INTO dbo.#EstadosCuentaCierre (IdEstadoCuenta, NumeroCuenta, fechaInicio, fechafin, saldoinicial, saldoMinimo, saldo_final, cantOpATM, cantOpHumano, cantOpSinpe, EstaAbierto)
+        SELECT
+            IdEstadoCuenta,
+            NumeroCuenta,
+            fechaInicio,
+            fechafin,
+            saldoinicial,
+            saldoMinimo,
+            saldo_final,
+            cantOpATM,
+            cantOpHumano,
+            cantOpSinpe,
+            EstaAbierto
+        FROM dbo.Estado_de_Cuenta
+        WHERE FechaFin = @Fecha AND EstaAbierto = 1;
+        --- Se cierran los estados de cuenta abiertos del día
+        WHILE EXISTS (
+            SELECT 1
+            FROM dbo.#EstadosCuentaCierre
+            WHERE EstaAbierto = 1
+        )
+        BEGIN
+            SELECT TOP 1
+                @IdEstadoCuenta = IdEstadoCuenta
+            FROM dbo.#EstadosCuentaCierre
+            WHERE EstaAbierto = 1
+            ORDER BY IdEstadoCuenta;
+
+            EXEC dbo.SpCerrarEstadoCuenta
+                @inIdEstadoCuenta = @IdEstadoCuenta,
+                @outResultCode = @outResultado OUTPUT;
+        END;
+        
+    BEGIN TRANSACTION;
         -- Se procesan los movimientos del día
         -- Primero se insertan en la tabla temporal #MovimientosDia desde el xml
-        TRUNCATE TABLE #MovimientosDia;
+       TRUNCATE TABLE #MovimientosDia;
        INSERT INTO #MovimientosDia
         (
             Fecha,
@@ -119,28 +170,7 @@ BEGIN
 
             END;
 
-            --- Se cierran los estados de cuenta que tengan fecha de cierre igual a la fecha actual
-            DECLARE @IdEstadoCuenta INT;
-
-            WHILE EXISTS (
-                SELECT 1
-                FROM dbo.Estado_de_Cuenta
-                WHERE FechaFin = @Fecha
-                AND EstaAbierto = 1
-            )
-            BEGIN
-
-                SELECT TOP 1
-                    @IdEstadoCuenta = IdEstadoCuenta
-                FROM dbo.Estado_de_Cuenta
-                WHERE FechaFin = @Fecha
-                AND EstaAbierto = 1
-                ORDER BY IdEstadoCuenta;
-
-                EXEC dbo.SpCerrarEstadoCuenta
-                    @inIdEstadoCuenta = @IdEstadoCuenta;
-
-            END;
+            
             COMMIT TRANSACTION;
 
             -- Pasar al siguiente día
@@ -148,13 +178,19 @@ BEGIN
             SET @Fecha = DATEADD(DAY, 1, @Fecha);
     END TRY
     BEGIN CATCH
-        INSERT INTO dbo.ErrorLog (Fecha, Mensaje, CodigoError, StackTrace)
-        VALUES (GETDATE(), ERROR_MESSAGE(), 500001, ERROR_PROCEDURE() + ' - ' + ERROR_LINE() + ' - ' + ERROR_SEVERITY() + ' - ' + ERROR_STATE());
-        
         IF @@TRANCOUNT > 0 ROLLBACK;
+        PRINT 'Error al procesar el día: ' + CAST(@Fecha AS NVARCHAR(10)) + '. Se ha hecho rollback de la transacción.';
+        DROP TABLE IF EXISTS #MovimientosDia ;
+        DROP TABLE IF EXISTS #EstadosCuentaCierre;
+        INSERT INTO dbo.ErrorLog (Fecha, Mensaje, CodigoError, StackTrace)
+        VALUES (GETDATE(), 'Error al procesar el día: ' + CAST(@Fecha AS NVARCHAR(10)), 500001,
+            CONCAT(ERROR_PROCEDURE(), ' - Linea:', ERROR_LINE(), ' - ', ERROR_SEVERITY(), ' - ', ERROR_STATE()));
         
         BREAK;
     END CATCH
 END;
-DROP TABLE #MovimientosDia;
+DROP TABLE IF EXISTS #MovimientosDia;
+DROP TABLE IF EXISTS #EstadosCuentaCierre;
 GO
+SELECT * FROM dbo.ErrorLog ORDER BY Fecha DESC;
+

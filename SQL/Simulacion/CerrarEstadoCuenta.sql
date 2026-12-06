@@ -36,7 +36,7 @@ BEGIN
            @ComisionHumano = tipoCuenta.ComisionHumano,
            @ComisionATM = tipoCuenta.ComisionAutomatico,
            @Tasa = tipoCuenta.TasaInteresAnual
-    FROM dbo.Estado_de_Cuenta estado
+    FROM dbo.#EstadosCuentaCierre estado
     JOIN dbo.Cuenta cuenta ON cuenta.NumeroCuenta = estado.NumeroCuenta
     JOIN dbo.Tipo_Cuenta_Ahorros tipoCuenta ON tipoCuenta.Id = cuenta.TipoCuentaId
     WHERE estado.IdEstadoCuenta = @inIdEstadoCuenta AND estado.EstaAbierto = 1;
@@ -56,12 +56,12 @@ BEGIN
     DECLARE @IdCargo INT = 
     (SELECT Id FROM dbo.Tipos_Movimiento WHERE Nombre = 'Cargo Servicio Mensual');
 
-    DECLARE @Propia BIT = CASE WHEN @@TRANCOUNT = 0 THEN 1 ELSE 0 END;
     DECLARE @Aplicado BIT;
     DECLARE @Monto DECIMAL(12,2);
 
     BEGIN TRY
-        IF @Propia = 1 BEGIN TRANSACTION;
+        -- Se calcula el interés sobre el saldo mínimo, tasa anual dividida entre 12
+        
 
         -- Intereses sobre el saldo mínimo, tasa anual dividida entre 12
         SET @Monto = CAST(ROUND(@SaldoMinimo * @Tasa / 100.0 / 12.0, 2) AS DECIMAL(12,2));
@@ -95,7 +95,7 @@ BEGIN
              N'Cargo por servicio mensual', 1, @Aplicado OUTPUT;
 
         -- Cierra el estado actual
-        UPDATE dbo.Estado_de_Cuenta
+        UPDATE dbo.#EstadosCuentaCierre
         SET EstaAbierto = 0
         WHERE IdEstadoCuenta = @inIdEstadoCuenta;
 
@@ -104,13 +104,18 @@ BEGIN
         DECLARE @NuevoInicio DATE = DATEADD(DAY, 1, @FechaFin);
         DECLARE @NuevoFin DATE = DATEADD(MONTH, DATEDIFF(MONTH, @FechaCreacion, @FechaFin) + 1, @FechaCreacion);
 
-        INSERT INTO dbo.Estado_de_Cuenta (NumeroCuenta, fechaInicio, fechafin, saldoinicial, saldoMinimo, saldo_final)
+        INSERT INTO dbo.#EstadosCuentaCierre (NumeroCuenta, fechaInicio, fechafin, saldoinicial, saldoMinimo, saldo_final)
         VALUES (@NumeroCuenta, @NuevoInicio, @NuevoFin, @SaldoActual, @SaldoActual, @SaldoActual);
 
-        IF @Propia = 1 COMMIT;
     END TRY
     BEGIN CATCH
-        IF @Propia = 1 AND @@TRANCOUNT > 0 ROLLBACK;
+        INSERT INTO dbo.ErrorLog (Fecha, Mensaje, CodigoError, StackTrace)
+        VALUES (
+            GETDATE(),
+            'Error al cerrar estado de cuenta: ' + @NumeroCuenta,
+            500003,
+            CONCAT(ERROR_PROCEDURE(), ' - Linea:', ERROR_LINE(), ' - ', ERROR_SEVERITY(), ' - ', ERROR_STATE())
+        );
         THROW;
     END CATCH
 END
