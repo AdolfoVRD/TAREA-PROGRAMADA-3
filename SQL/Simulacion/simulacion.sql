@@ -44,10 +44,9 @@ SELECT @Fecha = MIN(dia.value('@Fecha', 'DATE')),
        @FechaFin = MAX(dia.value('@Fecha', 'DATE'))
 FROM @xml.nodes('/Operaciones/FechaOperacion') AS tablaDias(dia);
 
--- Se crea una tabla temporal para almacenar los movimientos del día
-CREATE TABLE #MovimientosDia
+DECLARE @Movimientos TABLE
 (
-    IdTemporal INT IDENTITY(1,1) PRIMARY KEY,
+    IdMovimientoXml INT IDENTITY(1,1) PRIMARY KEY,
     Fecha DATE NOT NULL,
     NumeroCuenta VARCHAR(64) NOT NULL,
     NombreTipo VARCHAR(64) NOT NULL,
@@ -55,106 +54,155 @@ CREATE TABLE #MovimientosDia
     Descripcion NVARCHAR(256)
 );
 
+INSERT INTO @Movimientos (Fecha, NumeroCuenta, NombreTipo, Monto, Descripcion)
+SELECT
+    F.N.value('@Fecha', 'DATE'),
+    M.N.value('@CodigoCuenta', 'VARCHAR(64)'),
+    LTRIM(RTRIM(M.N.value('@Tipo', 'VARCHAR(64)'))),
+    M.N.value('@Monto', 'DECIMAL(12,2)'),
+    M.N.value('@Descripcion', 'NVARCHAR(256)')
+FROM @xml.nodes('/Operaciones/FechaOperacion') AS F(N)
+CROSS APPLY F.N.nodes('Movimientos') AS M(N);
+
+DECLARE @EstadosCierre TABLE
+(
+    Posicion INT IDENTITY(1,1) PRIMARY KEY,
+    IdEstadoCuenta INT NOT NULL
+);
+
+DECLARE @CuentasDia TABLE
+(
+    Posicion INT IDENTITY(1,1) PRIMARY KEY,
+    NumeroCuenta VARCHAR(64) NOT NULL
+);
+
+DECLARE @MovimientosCuenta dbo.TMovimientoDia;
+
+DECLARE @Detener BIT = 0;
+DECLARE @Codigo INT;
+DECLARE @NumeroCuenta VARCHAR(64);
+DECLARE @Posicion INT;
+DECLARE @UltimaPosicion INT;
+DECLARE @IdEstadoCuenta INT;
+
 -- Comienza el proceso desde la fecha siguiente
-WHILE @Fecha <= @FechaFin
+WHILE @Fecha <= @FechaFin AND @Detener = 0
 BEGIN
     BEGIN TRY
-        BEGIN TRANSACTION;
-        --- Se crean Personas, cuentas, beneficiarios, usuarios y permisos del día
-        EXEC dbo.SpCargarEntidadesDia
-            @xml, @Fecha;
+        IF NOT EXISTS (SELECT 1 FROM dbo.FechaProcesada WHERE Fecha = @Fecha)
+        BEGIN
+            --- Se crean Personas, cuentas, beneficiarios, usuarios y permisos del día
+            EXEC dbo.SpCargarEntidadesDia
+                @xml, @Fecha, @Codigo OUTPUT;
+            IF @Codigo <> 0 SET @Detener = 1;
 
-        -- Se procesan los movimientos del día
-        -- Primero se insertan en la tabla temporal #MovimientosDia desde el xml
-        TRUNCATE TABLE #MovimientosDia;
-       INSERT INTO #MovimientosDia
-        (
-            Fecha,
-            NumeroCuenta,
-            NombreTipo,
-            Monto,
-            Descripcion
-        )
-        SELECT
-            F.N.value('@Fecha', 'DATE'),
-            M.N.value('@CodigoCuenta', 'VARCHAR(64)'),
-            LTRIM(RTRIM(M.N.value('@Tipo', 'VARCHAR(64)'))),
-            M.N.value('@Monto', 'DECIMAL(12,2)'),
-            M.N.value('@Descripcion', 'NVARCHAR(256)')
-        FROM @xml.nodes('/Operaciones/FechaOperacion') AS F(N)
-        CROSS APPLY F.N.nodes('Movimientos') AS M(N)
-        WHERE F.N.value('@Fecha', 'DATE') = @Fecha;
+            -- Se procesan los movimientos del día
+            DELETE FROM @CuentasDia;
 
-        DECLARE @Posicion INT = 1;
-        DECLARE @Cantidad INT;
-        DECLARE @NumeroCuenta VARCHAR(64);
-        DECLARE @NombreTipo VARCHAR(64);
-        DECLARE @Monto DECIMAL(12,2);
-        DECLARE @Descripcion NVARCHAR(256);
+            INSERT INTO @CuentasDia (NumeroCuenta)
+            SELECT NumeroCuenta
+            FROM @Movimientos
+            WHERE Fecha = @Fecha
+            GROUP BY NumeroCuenta
+            ORDER BY MIN(IdMovimientoXml);
 
-        -- Se establece el limite para el while
-        SELECT @Cantidad = COUNT(*)
-        FROM #MovimientosDia;
+            SET @UltimaPosicion = 0;
 
-        -- Se procesan los movimientos del día en orden
-        WHILE @Posicion <= @Cantidad
+            -- Se procesan los movimientos del día en orden
+            WHILE @Detener = 0
             BEGIN
+                SET @Posicion = NULL;
 
-                SELECT
-                    @NumeroCuenta = NumeroCuenta,
-                    @NombreTipo = NombreTipo,
-                    @Monto = Monto,
-                    @Descripcion = Descripcion
-                FROM #MovimientosDia
-                WHERE IdTemporal = @Posicion;
+                SELECT TOP 1
+                    @Posicion = Posicion,
+                    @NumeroCuenta = NumeroCuenta
+                FROM @CuentasDia
+                WHERE Posicion > @UltimaPosicion
+                ORDER BY Posicion;
 
-                EXEC dbo.SpAplicarMovimiento
+                IF @Posicion IS NULL BREAK;
+                SET @UltimaPosicion = @Posicion;
+
+                DELETE FROM @MovimientosCuenta;
+
+                INSERT INTO @MovimientosCuenta (Orden, NombreTipo, Monto, Descripcion)
+                SELECT IdMovimientoXml, NombreTipo, Monto, Descripcion
+                FROM @Movimientos
+                WHERE Fecha = @Fecha
+                AND NumeroCuenta = @NumeroCuenta;
+
+                EXEC dbo.SpProcesarMovimientosCuenta
                     @inNumeroCuenta = @NumeroCuenta,
-                    @inNombreTipo = @NombreTipo,
                     @inFecha = @Fecha,
-                    @inMonto = @Monto,
-                    @inDescripcion = @Descripcion;
+                    @inMovimientos = @MovimientosCuenta,
+                    @outResultCode = @Codigo OUTPUT;
 
-                SET @Posicion = @Posicion + 1;
-
+                IF @Codigo <> 0
+                BEGIN
+                    INSERT INTO dbo.ErrorLog (Mensaje, CodigoError)
+                    VALUES (CONCAT(N'Movimientos de la cuenta ', @NumeroCuenta, N' no aplicados el ', CONVERT(NVARCHAR(10), @Fecha, 23)), @Codigo);
+                    SET @Detener = 1;
+                END
             END;
 
             --- Se cierran los estados de cuenta que tengan fecha de cierre igual a la fecha actual
-            DECLARE @IdEstadoCuenta INT;
-
-            WHILE EXISTS (
-                SELECT 1
-                FROM dbo.Estado_de_Cuenta
-                WHERE FechaFin = @Fecha
-                AND EstaAbierto = 1
-            )
+            IF @Detener = 0
             BEGIN
+                DELETE FROM @EstadosCierre;
 
-                SELECT TOP 1
-                    @IdEstadoCuenta = IdEstadoCuenta
+                INSERT INTO @EstadosCierre (IdEstadoCuenta)
+                SELECT IdEstadoCuenta
                 FROM dbo.Estado_de_Cuenta
                 WHERE FechaFin = @Fecha
                 AND EstaAbierto = 1
                 ORDER BY IdEstadoCuenta;
 
-                EXEC dbo.SpCerrarEstadoCuenta
-                    @inIdEstadoCuenta = @IdEstadoCuenta;
+                SET @UltimaPosicion = 0;
 
-            END;
-            COMMIT TRANSACTION;
+                WHILE @Detener = 0
+                BEGIN
+                    SET @Posicion = NULL;
 
-            -- Pasar al siguiente día
-            PRINT 'Se ha procesado el día: ' + CAST(@Fecha AS NVARCHAR(10));
-            SET @Fecha = DATEADD(DAY, 1, @Fecha);
+                    SELECT TOP 1
+                        @Posicion = Posicion,
+                        @IdEstadoCuenta = IdEstadoCuenta
+                    FROM @EstadosCierre
+                    WHERE Posicion > @UltimaPosicion
+                    ORDER BY Posicion;
+
+                    IF @Posicion IS NULL BREAK;
+                    SET @UltimaPosicion = @Posicion;
+
+                    EXEC dbo.SpCerrarEstadoCuenta
+                        @inIdEstadoCuenta = @IdEstadoCuenta,
+                        @outResultCode = @Codigo OUTPUT;
+
+                    IF @Codigo <> 0
+                    BEGIN
+                        INSERT INTO dbo.ErrorLog (Mensaje, CodigoError)
+                        VALUES (CONCAT(N'Estado de cuenta no cerrado el ', CONVERT(NVARCHAR(10), @Fecha, 23), N', id ', @IdEstadoCuenta), @Codigo);
+                        SET @Detener = 1;
+                    END
+                END;
+            END
+
+            IF @Detener = 0
+            BEGIN
+                INSERT INTO dbo.FechaProcesada (Fecha) VALUES (@Fecha);
+                PRINT 'Se ha procesado el día: ' + CAST(@Fecha AS NVARCHAR(10));
+            END
+        END
+
+        -- Pasar al siguiente día
+        IF @Detener = 0 SET @Fecha = DATEADD(DAY, 1, @Fecha);
     END TRY
     BEGIN CATCH
-        INSERT INTO dbo.ErrorLog (Fecha, Mensaje, CodigoError, StackTrace)
-        VALUES (GETDATE(), ERROR_MESSAGE(), 500001, ERROR_PROCEDURE() + ' - ' + ERROR_LINE() + ' - ' + ERROR_SEVERITY() + ' - ' + ERROR_STATE());
-        
         IF @@TRANCOUNT > 0 ROLLBACK;
-        
+
+        INSERT INTO dbo.ErrorLog (Mensaje, CodigoError, StackTrace)
+        VALUES (ERROR_MESSAGE(), 50008, CONCAT(ERROR_PROCEDURE(), ' - ', ERROR_LINE(), ' - ', ERROR_SEVERITY(), ' - ', ERROR_STATE()));
+
         BREAK;
     END CATCH
 END;
-DROP TABLE #MovimientosDia;
 GO
