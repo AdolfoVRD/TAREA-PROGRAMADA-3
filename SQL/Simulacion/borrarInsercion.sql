@@ -5,8 +5,7 @@ SET XACT_ABORT ON;
 
 BEGIN TRAN;
 
-DELETE FROM dbo.ErrorLog;
-DELETE FROM dbo.FechaProcesada;
+
 DELETE FROM dbo.Bitacora;
 DELETE FROM dbo.Movimiento;
 DELETE FROM dbo.Usuarios_Ver;
@@ -16,7 +15,6 @@ DELETE FROM dbo.Usuario;
 DELETE FROM dbo.Cuenta;
 DELETE FROM dbo.Persona;
 
-DBCC CHECKIDENT ('dbo.ErrorLog', RESEED, 0);
 DBCC CHECKIDENT ('dbo.Bitacora', RESEED, 0);
 DBCC CHECKIDENT ('dbo.Movimiento', RESEED, 0);
 DBCC CHECKIDENT ('dbo.Usuarios_Ver', RESEED, 0);

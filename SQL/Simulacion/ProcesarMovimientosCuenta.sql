@@ -1,14 +1,6 @@
 USE CuentaAhorro;
 GO
-IF TYPE_ID('dbo.TMovimientoDia') IS NULL
-    CREATE TYPE dbo.TMovimientoDia AS TABLE
-    (
-        Orden INT NOT NULL PRIMARY KEY,
-        NombreTipo VARCHAR(64) NOT NULL,
-        Monto DECIMAL(12,2) NOT NULL,
-        Descripcion NVARCHAR(256) NULL
-    );
-GO
+
 
 CREATE OR ALTER PROCEDURE dbo.SpProcesarMovimientosCuenta
     @inNumeroCuenta VARCHAR(64),
@@ -50,7 +42,7 @@ BEGIN
                @CantATM = estado.cantOpATM,
                @CantHumano = estado.cantOpHumano,
                @CantSinpe = estado.cantOpSinpe
-        FROM dbo.Estado_de_Cuenta estado
+        FROM #EstadosCuentaCierre estado
         WHERE estado.NumeroCuenta = @inNumeroCuenta AND estado.EstaAbierto = 1;
 
         IF EXISTS (SELECT 1 FROM dbo.Movimiento WHERE IdEstadoCuenta = @IdEstadoCuenta)

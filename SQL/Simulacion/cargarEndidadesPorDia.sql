@@ -61,7 +61,7 @@ BEGIN
         FROM @dia.nodes('/FechaOperacion/UsuarioPuedeVer') AS tablaPermisos(permiso);
     END TRY
     BEGIN CATCH
-        PRINT 'Error al cargar entidades para el día: ' + CONVERT(VARCHAR(10), @inFecha, 23) + '. Se ha hecho rollback de la transacción.';
+        PRINT 'Error al cargar entidades para el día: ' + CONVERT(VARCHAR(10), @inFecha, 23) + '. Error: ' + ERROR_MESSAGE();
         INSERT INTO dbo.ErrorLog (Fecha, Mensaje, CodigoError, StackTrace)
         VALUES (
             GETDATE(),
