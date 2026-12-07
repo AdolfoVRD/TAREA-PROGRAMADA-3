@@ -1,11 +1,9 @@
 USE CuentaAhorro;
 GO
 
-
 CREATE OR ALTER PROCEDURE dbo.SpProcesarMovimientosCuenta
     @inNumeroCuenta VARCHAR(64),
     @inFecha DATE,
-    @inMovimientos dbo.TMovimientoDia READONLY,
     @outResultCode INT OUTPUT
 AS
 BEGIN
@@ -32,7 +30,7 @@ BEGIN
         SELECT @Saldo = cuenta.Saldo,
                @MontoMaxSinpe = tipoCuenta.MontoMaxSinpeDiario,
                @ComisionSinpe = tipoCuenta.ComisionSinpe
-        FROM dbo.Cuenta cuenta
+        FROM #Cuentas cuenta
         JOIN dbo.Tipo_Cuenta_Ahorros tipoCuenta ON tipoCuenta.Id = cuenta.TipoCuentaId
         WHERE cuenta.NumeroCuenta = @inNumeroCuenta;
 
@@ -54,17 +52,6 @@ BEGIN
           AND movimiento.Fecha = @inFecha
           AND movimiento.IdTipoMovimiento = @IdTipoSinpe;
 
-        DECLARE @Resultado TABLE
-        (
-            Secuencia INT IDENTITY(1,1) PRIMARY KEY,
-            IdTipoMovimiento INT NULL,
-            NombreTipo VARCHAR(64) NOT NULL,
-            Monto DECIMAL(12,2) NOT NULL,
-            Descripcion NVARCHAR(256) NULL,
-            NuevoSaldo DECIMAL(12,2) NULL,
-            Codigo INT NOT NULL
-        );
-
         DECLARE @Orden INT;
         DECLARE @UltimoOrden INT = 0;
         DECLARE @NombreTipo VARCHAR(64);
@@ -84,13 +71,14 @@ BEGIN
             SET @Accion = NULL;
 
             SELECT TOP 1
-                @Orden = movimiento.Orden,
+                @Orden = movimiento.IdMovimientoXml,
                 @NombreTipo = movimiento.NombreTipo,
                 @Monto = movimiento.Monto,
                 @Descripcion = movimiento.Descripcion
-            FROM @inMovimientos movimiento
-            WHERE movimiento.Orden > @UltimoOrden
-            ORDER BY movimiento.Orden;
+            FROM #MovimientosDia movimiento
+            WHERE movimiento.NumeroCuenta = @inNumeroCuenta
+              AND movimiento.IdMovimientoXml > @UltimoOrden
+            ORDER BY movimiento.IdMovimientoXml;
 
             IF @Orden IS NULL BREAK;
             SET @UltimoOrden = @Orden;
@@ -129,8 +117,8 @@ BEGIN
 
             IF @Codigo <> 0
             BEGIN
-                INSERT INTO @Resultado (IdTipoMovimiento, NombreTipo, Monto, Descripcion, NuevoSaldo, Codigo)
-                VALUES (@IdTipo, @NombreTipo, @Monto, @Descripcion, NULL, @Codigo);
+                INSERT INTO dbo.ErrorLog (Mensaje, CodigoError)
+                VALUES (CONCAT(N'Movimiento no aplicado el ', CONVERT(NVARCHAR(10), @inFecha, 23), N' en la cuenta ', @inNumeroCuenta, N': ', @NombreTipo, N' por ', @Monto), @Codigo);
                 CONTINUE;
             END
 
@@ -146,8 +134,8 @@ BEGIN
             SET @CantSinpe = @CantSinpe + CASE WHEN @NombreCatalogo IN ('Deposito Sinpe', 'Retiro Sinpe') THEN 1 ELSE 0 END;
             SET @HayMovimientos = 1;
 
-            INSERT INTO @Resultado (IdTipoMovimiento, NombreTipo, Monto, Descripcion, NuevoSaldo, Codigo)
-            VALUES (@IdTipo, @NombreTipo, @Monto, @Descripcion, @NuevoSaldo, 0);
+            INSERT INTO #Movimientos (NumeroCuenta, IdEstadoCuenta, IdTipoMovimiento, Fecha, Monto, Descripcion, NuevoSaldo)
+            VALUES (@inNumeroCuenta, @IdEstadoCuenta, @IdTipo, @inFecha, @Monto, @Descripcion, @NuevoSaldo);
 
             IF @NombreTipo = 'Retiro Sinpe'
                 SET @TotalSinpe = @TotalSinpe + @Monto;
@@ -158,48 +146,27 @@ BEGIN
                 SET @Saldo = @NuevoSaldo;
                 SET @SaldoMinimo = CASE WHEN @NuevoSaldo < @SaldoMinimo THEN @NuevoSaldo ELSE @SaldoMinimo END;
 
-                INSERT INTO @Resultado (IdTipoMovimiento, NombreTipo, Monto, Descripcion, NuevoSaldo, Codigo)
-                VALUES (@IdComision, 'Comision Sinpe', @ComisionSinpe, N'Comisión por exceder el límite diario de Sinpe', @NuevoSaldo, 0);
+                INSERT INTO #Movimientos (NumeroCuenta, IdEstadoCuenta, IdTipoMovimiento, Fecha, Monto, Descripcion, NuevoSaldo)
+                VALUES (@inNumeroCuenta, @IdEstadoCuenta, @IdComision, @inFecha, @ComisionSinpe, N'Comisión por exceder el límite diario de Sinpe', @NuevoSaldo);
             END
         END;
 
-        IF EXISTS (SELECT 1 FROM @Resultado WHERE Codigo = 0)
-        BEGIN
-            BEGIN TRANSACTION;
+        UPDATE #EstadosCuentaCierre
+        SET saldo_final = @Saldo,
+            saldoMinimo = @SaldoMinimo,
+            cantOpATM = @CantATM,
+            cantOpHumano = @CantHumano,
+            cantOpSinpe = @CantSinpe
+        WHERE IdEstadoCuenta = @IdEstadoCuenta;
 
-            INSERT INTO dbo.Movimiento (NumeroCuenta, IdEstadoCuenta, IdTipoMovimiento, Fecha, Monto, Descripcion, NuevoSaldo)
-            SELECT @inNumeroCuenta, @IdEstadoCuenta, resultado.IdTipoMovimiento, @inFecha, resultado.Monto, resultado.Descripcion, resultado.NuevoSaldo
-            FROM @Resultado resultado
-            WHERE resultado.Codigo = 0
-            ORDER BY resultado.Secuencia;
-
-            UPDATE dbo.Estado_de_Cuenta
-            SET saldo_final = @Saldo,
-                saldoMinimo = @SaldoMinimo,
-                cantOpATM = @CantATM,
-                cantOpHumano = @CantHumano,
-                cantOpSinpe = @CantSinpe
-            WHERE IdEstadoCuenta = @IdEstadoCuenta;
-
-            UPDATE dbo.Cuenta
-            SET Saldo = @Saldo
-            WHERE NumeroCuenta = @inNumeroCuenta;
-
-            COMMIT;
-        END
-
-        INSERT INTO dbo.ErrorLog (Mensaje, CodigoError)
-        SELECT CONCAT(N'Movimiento no aplicado el ', CONVERT(NVARCHAR(10), @inFecha, 23), N' en la cuenta ', @inNumeroCuenta, N': ', resultado.NombreTipo, N' por ', resultado.Monto),
-               resultado.Codigo
-        FROM @Resultado resultado
-        WHERE resultado.Codigo <> 0
-        ORDER BY resultado.Secuencia;
+        UPDATE #Cuentas
+        SET Saldo = @Saldo
+        WHERE NumeroCuenta = @inNumeroCuenta;
     END TRY
     BEGIN CATCH
-        IF @@TRANCOUNT > 0 ROLLBACK;
-
+        PRINT 'Error al aplicar los movimientos: ' + ERROR_MESSAGE();
         INSERT INTO dbo.ErrorLog (Mensaje, CodigoError, StackTrace)
-        VALUES (ERROR_MESSAGE(), 50008, CONCAT(ERROR_PROCEDURE(), ' - ', ERROR_LINE(), ' - ', ERROR_SEVERITY(), ' - ', ERROR_STATE()));
+        VALUES (ERROR_MESSAGE(), 50008, CONCAT(ERROR_PROCEDURE(), ' - Linea:', ERROR_LINE(), ' - ', ERROR_SEVERITY(), ' - ', ERROR_STATE()));
         SET @outResultCode = 50008;
     END CATCH
 END

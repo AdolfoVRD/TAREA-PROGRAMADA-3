@@ -13,6 +13,8 @@ David Villavicencio y Sebastian Chinchilla Mata
 
 `SQL/Simulacion/borrarInsercion.sql` vacía los datos para volver a ejecutar la simulación desde cero.
 
+`SpProcesarMovimientosCuenta` y `SpCerrarEstadoCuenta` calculan sobre las tablas temporales que crea `simulacion.sql`; la simulación escribe el resultado de cada cuenta en una sola transacción.
+
 ## Códigos de resultado
 
 Los procedimientos de la simulación devuelven `@outResultCode`: 0 éxito; 50001 tipo de movimiento inexistente; 50002 monto inválido; 50003 cuenta inexistente; 50004 cuenta sin estado abierto; 50005 fondos insuficientes; 50006 estado de cuenta inexistente o ya cerrado; 50008 error de base de datos. Los rechazos y errores quedan en la tabla `ErrorLog`.

@@ -66,9 +66,14 @@ BEGIN
     END TRY
     BEGIN CATCH
         IF @@TRANCOUNT > 0 ROLLBACK;
-
-        INSERT INTO dbo.ErrorLog (Mensaje, CodigoError, StackTrace)
-        VALUES (ERROR_MESSAGE(), 50008, CONCAT(ERROR_PROCEDURE(), ' - ', ERROR_LINE(), ' - ', ERROR_SEVERITY(), ' - ', ERROR_STATE()));
+        PRINT 'Error al cargar entidades para el día: ' + CONVERT(VARCHAR(10), @inFecha, 23) + '. Error: ' + ERROR_MESSAGE();
+        INSERT INTO dbo.ErrorLog (Fecha, Mensaje, CodigoError, StackTrace)
+        VALUES (
+            GETDATE(),
+            'Error al cargar entidades para el día: ' + CONVERT(VARCHAR(10), @inFecha, 23),
+            50008,
+            CONCAT(ERROR_PROCEDURE(), ' - Linea:', ERROR_LINE(), ' - ', ERROR_SEVERITY(), ' - ', ERROR_STATE())
+        );
         SET @outResultCode = 50008;
     END CATCH
 END

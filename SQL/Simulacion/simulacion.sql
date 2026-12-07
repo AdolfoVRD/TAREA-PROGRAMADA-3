@@ -46,36 +46,35 @@ CREATE TABLE #MovimientosDia
 (
     IdMovimientoXml INT IDENTITY(1,1) PRIMARY KEY,
     Fecha DATE NOT NULL,
-    NumeroCuenta VARCHAR(64) NOT NULL,
-    NombreTipo VARCHAR(64) NOT NULL,
+    NumeroCuenta VARCHAR(64) COLLATE DATABASE_DEFAULT NOT NULL,
+    NombreTipo VARCHAR(64) COLLATE DATABASE_DEFAULT NOT NULL,
     Monto DECIMAL(12,2) NOT NULL,
-    Descripcion NVARCHAR(256)
+    Descripcion NVARCHAR(256) COLLATE DATABASE_DEFAULT
 );
 -- Se crea una tabla temporal para almacenar las cuentas que se cerrarán al final del día
 CREATE TABLE #Cuentas
 (
-    IdCuenta INT PRIMARY KEY,
-    IdPersona INT NOT NULL,
+    NumeroCuenta VARCHAR(64) COLLATE DATABASE_DEFAULT NOT NULL PRIMARY KEY,
     TipoCuentaId INT NOT NULL,
-    NumeroCuenta VARCHAR(64) NOT NULL,
     FechaCreacion DATE NOT NULL,
     Saldo DECIMAL(12,2) NOT NULL
-    
 );
-CREATE TABLE #Movimientos 
+CREATE TABLE #Movimientos
 (
-    IdMovimientoXml INT IDENTITY(1,1) PRIMARY KEY,
+    Secuencia INT IDENTITY(1,1) PRIMARY KEY,
+    NumeroCuenta VARCHAR(64) COLLATE DATABASE_DEFAULT NOT NULL,
+    IdEstadoCuenta INT NOT NULL,
+    IdTipoMovimiento INT NOT NULL,
     Fecha DATE NOT NULL,
-    NumeroCuenta VARCHAR(64) NOT NULL,
-    NombreTipo VARCHAR(64) NOT NULL,
     Monto DECIMAL(12,2) NOT NULL,
-    Descripcion NVARCHAR(256)
+    Descripcion NVARCHAR(256) COLLATE DATABASE_DEFAULT,
+    NuevoSaldo DECIMAL(12,2) NOT NULL
 );
 -- Se crea una tabla temporal para almacenar los estados de cuenta que se cerrarán al final del día
 CREATE TABLE #EstadosCuentaCierre
 (
-    IdEstadoCuenta INT IDENTITY(1,1) PRIMARY KEY,
-    NumeroCuenta VARCHAR(64) NOT NULL,
+    IdEstadoCuenta INT NOT NULL PRIMARY KEY,
+    NumeroCuenta VARCHAR(64) COLLATE DATABASE_DEFAULT NOT NULL,
     fechaInicio DATE NOT NULL,
     fechafin DATE NOT NULL,
     saldoinicial DECIMAL(12,2) NOT NULL,
@@ -85,118 +84,177 @@ CREATE TABLE #EstadosCuentaCierre
     cantOpHumano INT NOT NULL DEFAULT 0,
     cantOpSinpe INT NOT NULL DEFAULT 0,
     EstaAbierto BIT NOT NULL DEFAULT 1,
-    
-
+    SiguienteInicio DATE NULL,
+    SiguienteFin DATE NULL
+);
+CREATE TABLE #CuentasDia
+(
+    Posicion INT IDENTITY(1,1) PRIMARY KEY,
+    NumeroCuenta VARCHAR(64) COLLATE DATABASE_DEFAULT NOT NULL
 );
 
 -- Comienza el proceso desde la fecha siguiente
 DECLARE @outResultado INT;
-WHILE @Fecha <= @FechaFin
+DECLARE @Detener BIT = 0;
+DECLARE @NumeroCuenta VARCHAR(64);
+DECLARE @Posicion INT;
+DECLARE @UltimaPosicion INT;
+DECLARE @IdEstadoCuenta INT;
+
+WHILE @Fecha <= @FechaFin AND @Detener = 0
 BEGIN
     BEGIN TRY
-        PRINT 'Procesando el día: ' + CAST(@Fecha AS NVARCHAR(10));
-        --- Se crean Personas, cuentas, beneficiarios, usuarios y permisos del día
-        EXEC dbo.SpCargarEntidadesDia
-            @xml, @Fecha,
-            @outResultado OUTPUT;
-
-
-        PRINT 'Procesando los cierres de estados de cuenta';
-        
-        DECLARE @IdEstadoCuenta INT;
-        TRUNCATE TABLE #EstadosCuentaCierre;
-        SET IDENTITY_INSERT #EstadosCuentaCierre ON;
-        INSERT INTO #EstadosCuentaCierre (IdEstadoCuenta, NumeroCuenta, fechaInicio, fechafin, saldoinicial, saldoMinimo, saldo_final, cantOpATM, cantOpHumano, cantOpSinpe, EstaAbierto)
-        SELECT
-            IdEstadoCuenta,
-            NumeroCuenta,
-            fechaInicio,
-            fechafin,
-            saldoinicial,
-            saldoMinimo,
-            saldo_final,
-            cantOpATM,
-            cantOpHumano,
-            cantOpSinpe,
-            EstaAbierto
-        FROM dbo.Estado_de_Cuenta
-        WHERE FechaFin = @Fecha AND EstaAbierto = 1;
-        SET IDENTITY_INSERT #EstadosCuentaCierre OFF;
-        --- Se cierran los estados de cuenta abiertos del día
-        WHILE EXISTS (
-            SELECT 1
-            FROM #EstadosCuentaCierre
-            WHERE EstaAbierto = 1
-        )
+        IF NOT EXISTS (SELECT 1 FROM dbo.FechaProcesada WHERE Fecha = @Fecha)
         BEGIN
-            SELECT TOP 1
-                @IdEstadoCuenta = IdEstadoCuenta
-            FROM #EstadosCuentaCierre
-            WHERE EstaAbierto = 1
-            ORDER BY IdEstadoCuenta;
+            PRINT 'Procesando el día: ' + CAST(@Fecha AS NVARCHAR(10));
+            --- Se crean Personas, cuentas, beneficiarios, usuarios y permisos del día
+            EXEC dbo.SpCargarEntidadesDia
+                @xml, @Fecha,
+                @outResultado OUTPUT;
+            IF @outResultado <> 0 SET @Detener = 1;
 
-            EXEC dbo.SpCerrarEstadoCuenta
-                @inIdEstadoCuenta = @IdEstadoCuenta,
-                @outResultCode = @outResultado OUTPUT;
-        END;
+            TRUNCATE TABLE #MovimientosDia;
+            INSERT INTO #MovimientosDia
+            (
+                Fecha,
+                NumeroCuenta,
+                NombreTipo,
+                Monto,
+                Descripcion
+            )
+            SELECT
+                F.N.value('@Fecha', 'DATE'),
+                M.N.value('@CodigoCuenta', 'VARCHAR(64)'),
+                LTRIM(RTRIM(M.N.value('@Tipo', 'VARCHAR(64)'))),
+                M.N.value('@Monto', 'DECIMAL(12,2)'),
+                M.N.value('@Descripcion', 'NVARCHAR(256)')
+            FROM @xml.nodes('/Operaciones/FechaOperacion') AS F(N)
+            CROSS APPLY F.N.nodes('Movimientos') AS M(N)
+            WHERE F.N.value('@Fecha', 'DATE') = @Fecha;
 
-        PRINT 'Procesando los movimientos';
-        TRUNCATE TABLE #MovimientosDia;
-       INSERT INTO #MovimientosDia
-        (
-            Fecha,
-            NumeroCuenta,
-            NombreTipo,
-            Monto,
-            Descripcion
-        )
-        SELECT
-            F.N.value('@Fecha', 'DATE'),
-            M.N.value('@CodigoCuenta', 'VARCHAR(64)'),
-            LTRIM(RTRIM(M.N.value('@Tipo', 'VARCHAR(64)'))),
-            M.N.value('@Monto', 'DECIMAL(12,2)'),
-            M.N.value('@Descripcion', 'NVARCHAR(256)')
-        FROM @xml.nodes('/Operaciones/FechaOperacion') AS F(N)
-        CROSS APPLY F.N.nodes('Movimientos') AS M(N)
-        WHERE F.N.value('@Fecha', 'DATE') = @Fecha;
-        
-    BEGIN TRANSACTION;
-        -- Se insertan las tablas temporales a las tablas reales
-        INSERT INTO dbo.Movimiento (Fecha, NumeroCuenta, Monto, Descripcion)
-        SELECT Fecha, NumeroCuenta, Monto, Descripcion 
-        FROM #Movimientos;
+            TRUNCATE TABLE #CuentasDia;
+            INSERT INTO #CuentasDia (NumeroCuenta)
+            SELECT actividad.NumeroCuenta
+            FROM (SELECT NumeroCuenta FROM #MovimientosDia
+                  UNION
+                  SELECT NumeroCuenta FROM dbo.Estado_de_Cuenta WHERE fechafin = @Fecha AND EstaAbierto = 1) actividad
+            LEFT JOIN dbo.Estado_de_Cuenta abierto
+                ON abierto.NumeroCuenta = actividad.NumeroCuenta AND abierto.EstaAbierto = 1
+            ORDER BY ISNULL(abierto.IdEstadoCuenta, 2147483647), actividad.NumeroCuenta;
 
-        -- Se insertan los Estados de cuenta cerrados a la tabla real
-        INSERT INTO dbo.Estado_de_Cuenta (NumeroCuenta, fechaInicio, fechafin, saldoinicial, saldoMinimo, saldo_final, cantOpATM, cantOpHumano, cantOpSinpe, EstaAbierto)
-        SELECT NumeroCuenta, fechaInicio, fechafin, saldoinicial, saldoMinimo, saldo_final, cantOpATM, cantOpHumano, cantOpSinpe, EstaAbierto
-        FROM #EstadosCuentaCierre
-        WHERE EstaAbierto = 0;
-        -- Se actualizan los estados de cuenta abiertos a la tabla real
-        UPDATE dbo.Estado_de_Cuenta
-        SET saldoinicial = ec.saldoinicial,
-            saldoMinimo = ec.saldoMinimo,
-            saldo_final = ec.saldo_final,
-            cantOpATM = ec.cantOpATM,
-            cantOpHumano = ec.cantOpHumano,
-            cantOpSinpe = ec.cantOpSinpe
-        WHERE IdEstadoCuenta = ec.IdEstadoCuenta AND ec.EstaAbierto = 1
-        FROM dbo.Estado_de_Cuenta ec;
+            SET @UltimaPosicion = 0;
 
-        
-    COMMIT TRANSACTION;
-    PRINT 'Se ha procesado el día: ' + CAST(@Fecha AS NVARCHAR(10))
-     -- Pasar al siguiente día
-    SET @Fecha = DATEADD(DAY, 1, @Fecha);
+            WHILE @Detener = 0
+            BEGIN
+                SET @Posicion = NULL;
+
+                SELECT TOP 1
+                    @Posicion = Posicion,
+                    @NumeroCuenta = NumeroCuenta
+                FROM #CuentasDia
+                WHERE Posicion > @UltimaPosicion
+                ORDER BY Posicion;
+
+                IF @Posicion IS NULL BREAK;
+                SET @UltimaPosicion = @Posicion;
+
+                IF EXISTS (SELECT 1 FROM dbo.Movimiento WHERE NumeroCuenta = @NumeroCuenta AND Fecha = @Fecha) CONTINUE;
+
+                TRUNCATE TABLE #Cuentas;
+                TRUNCATE TABLE #EstadosCuentaCierre;
+                TRUNCATE TABLE #Movimientos;
+
+                INSERT INTO #Cuentas (NumeroCuenta, TipoCuentaId, FechaCreacion, Saldo)
+                SELECT NumeroCuenta, TipoCuentaId, FechaCreacion, Saldo
+                FROM dbo.Cuenta
+                WHERE NumeroCuenta = @NumeroCuenta;
+
+                INSERT INTO #EstadosCuentaCierre (IdEstadoCuenta, NumeroCuenta, fechaInicio, fechafin, saldoinicial, saldoMinimo, saldo_final, cantOpATM, cantOpHumano, cantOpSinpe, EstaAbierto)
+                SELECT
+                    IdEstadoCuenta,
+                    NumeroCuenta,
+                    fechaInicio,
+                    fechafin,
+                    saldoinicial,
+                    saldoMinimo,
+                    saldo_final,
+                    cantOpATM,
+                    cantOpHumano,
+                    cantOpSinpe,
+                    EstaAbierto
+                FROM dbo.Estado_de_Cuenta
+                WHERE NumeroCuenta = @NumeroCuenta AND EstaAbierto = 1;
+
+                EXEC dbo.SpProcesarMovimientosCuenta
+                    @inNumeroCuenta = @NumeroCuenta,
+                    @inFecha = @Fecha,
+                    @outResultCode = @outResultado OUTPUT;
+
+                --- Se cierran los estados de cuenta abiertos del día
+                SET @IdEstadoCuenta = NULL;
+                SELECT @IdEstadoCuenta = IdEstadoCuenta
+                FROM #EstadosCuentaCierre
+                WHERE fechafin = @Fecha AND EstaAbierto = 1;
+
+                IF @outResultado = 0 AND @IdEstadoCuenta IS NOT NULL
+                    EXEC dbo.SpCerrarEstadoCuenta
+                        @inIdEstadoCuenta = @IdEstadoCuenta,
+                        @outResultCode = @outResultado OUTPUT;
+
+                IF @outResultado <> 0
+                BEGIN
+                    INSERT INTO dbo.ErrorLog (Mensaje, CodigoError)
+                    VALUES (CONCAT(N'Cuenta ', @NumeroCuenta, N' no procesada el ', CONVERT(NVARCHAR(10), @Fecha, 23)), @outResultado);
+                    SET @Detener = 1;
+                    CONTINUE;
+                END
+
+                BEGIN TRANSACTION;
+                    -- Se insertan las tablas temporales a las tablas reales
+                    INSERT INTO dbo.Movimiento (NumeroCuenta, IdEstadoCuenta, IdTipoMovimiento, Fecha, Monto, Descripcion, NuevoSaldo)
+                    SELECT NumeroCuenta, IdEstadoCuenta, IdTipoMovimiento, Fecha, Monto, Descripcion, NuevoSaldo
+                    FROM #Movimientos
+                    ORDER BY Secuencia;
+
+                    -- Se actualizan los estados de cuenta abiertos a la tabla real
+                    UPDATE estado
+                    SET saldoMinimo = temporal.saldoMinimo,
+                        saldo_final = temporal.saldo_final,
+                        cantOpATM = temporal.cantOpATM,
+                        cantOpHumano = temporal.cantOpHumano,
+                        cantOpSinpe = temporal.cantOpSinpe,
+                        EstaAbierto = temporal.EstaAbierto
+                    FROM dbo.Estado_de_Cuenta estado
+                    JOIN #EstadosCuentaCierre temporal ON temporal.IdEstadoCuenta = estado.IdEstadoCuenta;
+
+                    UPDATE cuenta
+                    SET Saldo = temporal.Saldo
+                    FROM dbo.Cuenta cuenta
+                    JOIN #Cuentas temporal ON temporal.NumeroCuenta = cuenta.NumeroCuenta;
+
+                    INSERT INTO dbo.Estado_de_Cuenta (NumeroCuenta, fechaInicio, fechafin, saldoinicial, saldoMinimo, saldo_final)
+                    SELECT estado.NumeroCuenta, estado.SiguienteInicio, estado.SiguienteFin, cuenta.Saldo, cuenta.Saldo, cuenta.Saldo
+                    FROM #EstadosCuentaCierre estado
+                    JOIN #Cuentas cuenta ON cuenta.NumeroCuenta = estado.NumeroCuenta
+                    WHERE estado.EstaAbierto = 0;
+                COMMIT TRANSACTION;
+            END;
+
+            IF @Detener = 0
+            BEGIN
+                INSERT INTO dbo.FechaProcesada (Fecha) VALUES (@Fecha);
+                PRINT 'Se ha procesado el día: ' + CAST(@Fecha AS NVARCHAR(10));
+            END
+        END
+
+        -- Pasar al siguiente día
+        IF @Detener = 0 SET @Fecha = DATEADD(DAY, 1, @Fecha);
     END TRY
     BEGIN CATCH
         IF @@TRANCOUNT > 0 ROLLBACK;
         PRINT 'Error al procesar el día: ' + CAST(@Fecha AS NVARCHAR(10)) + '. Error: ' + ERROR_MESSAGE();
-        DROP TABLE IF EXISTS #MovimientosDia;
-        DROP TABLE IF EXISTS #EstadosCuentaCierre;
-        DROP TABLE IF EXISTS #Cuentas;
-        DROP TABLE IF EXISTS #Movimientos;
         INSERT INTO dbo.ErrorLog (Fecha, Mensaje, CodigoError, StackTrace)
-        VALUES (GETDATE(), 'Error al procesar el día: ' + CAST(@Fecha AS NVARCHAR(10)), 500001,
+        VALUES (GETDATE(), CONCAT('Error al procesar el día: ', CONVERT(VARCHAR(10), @Fecha, 23), '. ', ERROR_MESSAGE()), 50008,
             CONCAT(ERROR_PROCEDURE(), ' - Linea:', ERROR_LINE(), ' - ', ERROR_SEVERITY(), ' - ', ERROR_STATE()));
         SELECT TOP (1) * FROM dbo.ErrorLog ORDER BY Fecha DESC;
 
@@ -207,5 +265,5 @@ DROP TABLE IF EXISTS #MovimientosDia;
 DROP TABLE IF EXISTS #EstadosCuentaCierre;
 DROP TABLE IF EXISTS #Cuentas;
 DROP TABLE IF EXISTS #Movimientos;
+DROP TABLE IF EXISTS #CuentasDia;
 GO
-

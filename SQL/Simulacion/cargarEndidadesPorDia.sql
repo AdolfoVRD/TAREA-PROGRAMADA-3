@@ -15,6 +15,8 @@ BEGIN
         DECLARE @FechaTexto VARCHAR(10) = CONVERT(VARCHAR(10), @inFecha, 23);
         DECLARE @dia XML = @inXml.query('/Operaciones/FechaOperacion[@Fecha=sql:variable("@FechaTexto")]');
 
+        BEGIN TRANSACTION;
+
         INSERT INTO dbo.Persona (TipoDocuIdentidad, Nombre, ValorDocumentoIdentidad, FechaNacimiento, Email, telefono1, telefono2)
         SELECT
             persona.value('@TipoDocuIdentidad', 'INT'),
@@ -59,18 +61,20 @@ BEGIN
             permiso.value('@User', 'VARCHAR(32)'),
             permiso.value('@NumeroCuenta', 'VARCHAR(64)')
         FROM @dia.nodes('/FechaOperacion/UsuarioPuedeVer') AS tablaPermisos(permiso);
+
+        COMMIT;
     END TRY
     BEGIN CATCH
+        IF @@TRANCOUNT > 0 ROLLBACK;
         PRINT 'Error al cargar entidades para el día: ' + CONVERT(VARCHAR(10), @inFecha, 23) + '. Error: ' + ERROR_MESSAGE();
         INSERT INTO dbo.ErrorLog (Fecha, Mensaje, CodigoError, StackTrace)
         VALUES (
             GETDATE(),
             'Error al cargar entidades para el día: ' + CONVERT(VARCHAR(10), @inFecha, 23),
-            500002,
+            50008,
             CONCAT(ERROR_PROCEDURE(), ' - Linea:', ERROR_LINE(), ' - ', ERROR_SEVERITY(), ' - ', ERROR_STATE())
         );
-       
-        THROW;
+        SET @outResultCode = 50008;
     END CATCH
 END
 GO

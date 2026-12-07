@@ -5,7 +5,7 @@ SET XACT_ABORT ON;
 
 BEGIN TRAN;
 
-
+DELETE FROM dbo.FechaProcesada;
 DELETE FROM dbo.Bitacora;
 DELETE FROM dbo.Movimiento;
 DELETE FROM dbo.Usuarios_Ver;
