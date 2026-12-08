@@ -2,172 +2,211 @@ USE CuentaAhorro;
 GO
 
 CREATE OR ALTER PROCEDURE dbo.SpProcesarMovimientosCuenta
-    @inNumeroCuenta VARCHAR(64),
-    @inFecha DATE,
+    @inMovimientoId INT,
     @outResultCode INT OUTPUT
 AS
 BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT ON;
     SET @outResultCode = 0;
-
+    DECLARE @NumeroCuenta VARCHAR(64);
+    DECLARE @IdEstadoCuenta INT;
+    DECLARE @IdTipoMovimiento INT;
+    DECLARE @Fecha DATE;
+    DECLARE @Monto DECIMAL(12,2);
+    DECLARE @Saldo DECIMAL(12,2);
+    DECLARE @NuevoSaldo DECIMAL(12,2);
+    DECLARE @MontoMaxSinpe DECIMAL(12,2);
+    DECLARE @ComisionSinpe DECIMAL(12,2);
+    DECLARE @ACCION VARCHAR(8);
     BEGIN TRY
-        DECLARE @Saldo DECIMAL(12,2);
-        DECLARE @MontoMaxSinpe DECIMAL(12,2);
-        DECLARE @ComisionSinpe DECIMAL(12,2);
-        DECLARE @IdEstadoCuenta INT;
-        DECLARE @SaldoInicial DECIMAL(12,2);
-        DECLARE @SaldoMinimo DECIMAL(12,2);
-        DECLARE @CantATM INT;
-        DECLARE @CantHumano INT;
-        DECLARE @CantSinpe INT;
-        DECLARE @HayMovimientos BIT = 0;
-        DECLARE @TotalSinpe DECIMAL(12,2);
-        DECLARE @IdTipoSinpe INT = (SELECT tipo.Id FROM dbo.Tipos_Movimiento tipo WHERE tipo.Nombre = 'Retiro Sinpe');
-        DECLARE @IdComision INT = (SELECT tipo.Id FROM dbo.Tipos_Movimiento tipo WHERE tipo.Nombre = 'Comision Sinpe');
-        DECLARE @AccionComision VARCHAR(8) = (SELECT tipo.Accion FROM dbo.Tipos_Movimiento tipo WHERE tipo.Nombre = 'Comision Sinpe');
+        SELECT @NumeroCuenta = NumeroCuenta,
+               @IdEstadoCuenta = IdEstadoCuenta,
+               @IdTipoMovimiento = IdTipoMovimiento,
+               @Fecha = Fecha,
+               @Monto = Monto
+        FROM #Movimientos
+        WHERE Id = @inMovimientoId;
 
+        IF @NumeroCuenta IS NULL
+            THROW 50001, 'No se encontró el movimiento en #Movimientos.', 1;
+
+        SELECT @ACCION = tipo.Accion
+        FROM dbo.Tipos_Movimiento tipo
+        WHERE tipo.Id = @IdTipoMovimiento;
+
+        IF @ACCION IS NULL
+            THROW 50002, 'No se encontró el tipo de movimiento en dbo.Tipos_Movimiento.', 1;
+
+        IF NOT EXISTS (SELECT 1 FROM #Cuentas WHERE NumeroCuenta = @NumeroCuenta)
+        BEGIN
+            INSERT INTO #Cuentas (NumeroCuenta, TipoCuentaId, FechaCreacion, Saldo)
+            SELECT
+                cuenta.NumeroCuenta,
+                cuenta.TipoCuentaId,
+                cuenta.FechaCreacion,
+                cuenta.Saldo
+            FROM dbo.Cuenta cuenta
+            WHERE cuenta.NumeroCuenta = @NumeroCuenta;
+        END;
+        
         SELECT @Saldo = cuenta.Saldo,
                @MontoMaxSinpe = tipoCuenta.MontoMaxSinpeDiario,
                @ComisionSinpe = tipoCuenta.ComisionSinpe
         FROM #Cuentas cuenta
         JOIN dbo.Tipo_Cuenta_Ahorros tipoCuenta ON tipoCuenta.Id = cuenta.TipoCuentaId
-        WHERE cuenta.NumeroCuenta = @inNumeroCuenta;
+        WHERE cuenta.NumeroCuenta = @NumeroCuenta;
 
-        SELECT @IdEstadoCuenta = estado.IdEstadoCuenta,
-               @SaldoInicial = estado.saldoinicial,
-               @SaldoMinimo = estado.saldoMinimo,
-               @CantATM = estado.cantOpATM,
-               @CantHumano = estado.cantOpHumano,
-               @CantSinpe = estado.cantOpSinpe
-        FROM #EstadosCuentaCierre estado
-        WHERE estado.NumeroCuenta = @inNumeroCuenta AND estado.EstaAbierto = 1;
+        IF @Saldo IS NULL
+            THROW 50003, 'No se encontró el saldo de la cuenta en #Cuentas.', 1;
 
-        IF EXISTS (SELECT 1 FROM dbo.Movimiento WHERE IdEstadoCuenta = @IdEstadoCuenta)
-            SET @HayMovimientos = 1;
-
-        SELECT @TotalSinpe = ISNULL(SUM(movimiento.Monto), 0)
-        FROM dbo.Movimiento movimiento
-        WHERE movimiento.NumeroCuenta = @inNumeroCuenta
-          AND movimiento.Fecha = @inFecha
-          AND movimiento.IdTipoMovimiento = @IdTipoSinpe;
-
-        DECLARE @Orden INT;
-        DECLARE @UltimoOrden INT = 0;
-        DECLARE @NombreTipo VARCHAR(64);
-        DECLARE @Monto DECIMAL(12,2);
-        DECLARE @Descripcion NVARCHAR(256);
-        DECLARE @IdTipo INT;
-        DECLARE @Accion VARCHAR(8);
-        DECLARE @NombreCatalogo VARCHAR(64);
-        DECLARE @NuevoSaldo DECIMAL(12,2);
-        DECLARE @Codigo INT;
-        DECLARE @CobraComision BIT;
-
-        WHILE 1 = 1
+        IF @IdTipoMovimiento = 8 -- Movimiento de tipo SINPE
         BEGIN
-            SET @Orden = NULL;
-            SET @IdTipo = NULL;
-            SET @Accion = NULL;
+            DECLARE @MontoTotalSinpe DECIMAL(12,2);
+            SELECT @MontoTotalSinpe = SUM(Monto)
+            FROM #Movimientos
+            WHERE NumeroCuenta = @NumeroCuenta
+              AND Fecha = @Fecha
+              AND IdTipoMovimiento = 8;
 
-            SELECT TOP 1
-                @Orden = movimiento.IdMovimientoXml,
-                @NombreTipo = movimiento.NombreTipo,
-                @Monto = movimiento.Monto,
-                @Descripcion = movimiento.Descripcion
-            FROM #MovimientosDia movimiento
-            WHERE movimiento.NumeroCuenta = @inNumeroCuenta
-              AND movimiento.IdMovimientoXml > @UltimoOrden
-            ORDER BY movimiento.IdMovimientoXml;
-
-            IF @Orden IS NULL BREAK;
-            SET @UltimoOrden = @Orden;
-
-            SELECT @IdTipo = tipo.Id, @Accion = tipo.Accion, @NombreCatalogo = tipo.Nombre
-            FROM dbo.Tipos_Movimiento tipo
-            WHERE tipo.Nombre = @NombreTipo;
-
-            SET @Codigo = 0;
-            SET @CobraComision = 0;
-
-            IF @IdTipo IS NULL
-                SET @Codigo = 50001;
-            ELSE IF @Monto <= 0
-                SET @Codigo = 50002;
-            ELSE IF @Saldo IS NULL
-                SET @Codigo = 50003;
-            ELSE
+            IF @MontoTotalSinpe > @MontoMaxSinpe
             BEGIN
-                SET @NuevoSaldo = CASE WHEN @Accion = 'Credito' THEN @Saldo + @Monto ELSE @Saldo - @Monto END;
-
-                -- Un movimiento del cliente no puede dejar el saldo negativo
-                IF @NuevoSaldo < 0
-                    SET @Codigo = 50005;
-                ELSE IF @IdEstadoCuenta IS NULL
-                    SET @Codigo = 50004;
-                ELSE IF @NombreTipo = 'Retiro Sinpe' AND @TotalSinpe + @Monto > @MontoMaxSinpe
-                BEGIN
-                    SET @CobraComision = 1;
-                    IF @IdComision IS NULL
-                        SET @Codigo = 50001;
-                    ELSE IF @ComisionSinpe <= 0
-                        SET @Codigo = 50002;
-                END
+                INSERT INTO #Movimientos
+                    (NumeroCuenta, IdEstadoCuenta, IdTipoMovimiento, Fecha, Monto, Descripcion, NuevoSaldo, Aplicado)
+                VALUES
+                    (@NumeroCuenta, @IdEstadoCuenta, 10, @Fecha, @ComisionSinpe,
+                     'Comisión por exceder monto máximo diario de SINPE', @Saldo, 0);
+                    
             END
+        END
 
-            IF @Codigo <> 0
+
+        IF @ACCION = 'CREDITO'
+        BEGIN
+            SET @NuevoSaldo = @Saldo + @Monto;
+            UPDATE #Cuentas
+            SET Saldo = @NuevoSaldo
+            WHERE NumeroCuenta = @NumeroCuenta;
+            UPDATE #EstadosCuentaCierre
+            SET saldo_final = @NuevoSaldo
+            WHERE IdEstadoCuenta = @IdEstadoCuenta;
+            UPDATE #Movimientos
+            SET NuevoSaldo = @NuevoSaldo,
+                Aplicado = 1
+            WHERE Id = @inMovimientoId;
+        END
+        ELSE IF @ACCION = 'DEBITO'
+        BEGIN
+            SET @NuevoSaldo = @Saldo - @Monto;
+            IF @NuevoSaldo < 0
             BEGIN
-                INSERT INTO dbo.ErrorLog (Mensaje, CodigoError)
-                VALUES (CONCAT(N'Movimiento no aplicado el ', CONVERT(NVARCHAR(10), @inFecha, 23), N' en la cuenta ', @inNumeroCuenta, N': ', @NombreTipo, N' por ', @Monto), @Codigo);
-                CONTINUE;
+                UPDATE #Movimientos
+                SET NuevoSaldo = @Saldo,
+                    Aplicado = 0
+                WHERE Id = @inMovimientoId;
+                SET @outResultCode = 2; -- Código de error por saldo insuficiente
+                RETURN;
             END
+            UPDATE #Cuentas
+            SET Saldo = @NuevoSaldo
+            WHERE NumeroCuenta = @NumeroCuenta;
+            UPDATE #EstadosCuentaCierre
+            SET saldo_final = @NuevoSaldo
+            WHERE IdEstadoCuenta = @IdEstadoCuenta;
+            UPDATE #Movimientos
+            SET NuevoSaldo = @NuevoSaldo,
+                Aplicado = 1
+            WHERE Id = @inMovimientoId;
+        END
+        
 
-            SET @Saldo = @NuevoSaldo;
-            SET @SaldoMinimo = CASE
-                -- Primer movimiento de un estado que empezó en cero
-                WHEN @SaldoInicial = 0 AND @HayMovimientos = 0 THEN @NuevoSaldo
-                WHEN @NuevoSaldo < @SaldoMinimo THEN @NuevoSaldo
-                ELSE @SaldoMinimo
-            END;
-            SET @CantATM = @CantATM + CASE WHEN @NombreCatalogo = 'Retiro ATM' THEN 1 ELSE 0 END;
-            SET @CantHumano = @CantHumano + CASE WHEN @NombreCatalogo = 'Retiro Ventana' THEN 1 ELSE 0 END;
-            SET @CantSinpe = @CantSinpe + CASE WHEN @NombreCatalogo IN ('Deposito Sinpe', 'Retiro Sinpe') THEN 1 ELSE 0 END;
-            SET @HayMovimientos = 1;
 
-            INSERT INTO #Movimientos (NumeroCuenta, IdEstadoCuenta, IdTipoMovimiento, Fecha, Monto, Descripcion, NuevoSaldo)
-            VALUES (@inNumeroCuenta, @IdEstadoCuenta, @IdTipo, @inFecha, @Monto, @Descripcion, @NuevoSaldo);
-
-            IF @NombreTipo = 'Retiro Sinpe'
-                SET @TotalSinpe = @TotalSinpe + @Monto;
-
-            IF @CobraComision = 1
-            BEGIN
-                SET @NuevoSaldo = CASE WHEN @AccionComision = 'Credito' THEN @Saldo + @ComisionSinpe ELSE @Saldo - @ComisionSinpe END;
-                SET @Saldo = @NuevoSaldo;
-                SET @SaldoMinimo = CASE WHEN @NuevoSaldo < @SaldoMinimo THEN @NuevoSaldo ELSE @SaldoMinimo END;
-
-                INSERT INTO #Movimientos (NumeroCuenta, IdEstadoCuenta, IdTipoMovimiento, Fecha, Monto, Descripcion, NuevoSaldo)
-                VALUES (@inNumeroCuenta, @IdEstadoCuenta, @IdComision, @inFecha, @ComisionSinpe, N'Comisión por exceder el límite diario de Sinpe', @NuevoSaldo);
-            END
-        END;
-
-        UPDATE #EstadosCuentaCierre
-        SET saldo_final = @Saldo,
-            saldoMinimo = @SaldoMinimo,
-            cantOpATM = @CantATM,
-            cantOpHumano = @CantHumano,
-            cantOpSinpe = @CantSinpe
-        WHERE IdEstadoCuenta = @IdEstadoCuenta;
-
-        UPDATE #Cuentas
-        SET Saldo = @Saldo
-        WHERE NumeroCuenta = @inNumeroCuenta;
     END TRY
     BEGIN CATCH
         PRINT 'Error al aplicar los movimientos: ' + ERROR_MESSAGE();
         INSERT INTO dbo.ErrorLog (Mensaje, CodigoError, StackTrace)
         VALUES (ERROR_MESSAGE(), 50008, CONCAT(ERROR_PROCEDURE(), ' - Linea:', ERROR_LINE(), ' - ', ERROR_SEVERITY(), ' - ', ERROR_STATE()));
         SET @outResultCode = 50008;
-    END CATCH
+    END CATCH;
 END
 GO
+
+CREATE OR ALTER PROCEDURE dbo.SpAplicarMovimientoEstadoCuenta
+-- Aplica los cambios de un movimiento a las tablas temporales
+    @inNumeroCuenta VARCHAR(64),
+    @IdEstadoCuenta INT,
+    @inIdTipoMovimiento INT,
+    @InFecha DATE,
+    @inMonto DECIMAL(12,2),
+    @inDescripcion NVARCHAR(256),
+    @outAplicado BIT OUTPUT,
+    @outMonto DECIMAL(12,2) OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    DECLARE @Accion VARCHAR(8);
+    DECLARE @Saldo DECIMAL(12,2);
+    DECLARE @NuevoSaldo DECIMAL(12,2);
+    DECLARE @Codigo INT;
+
+    SELECT @Accion = tipo.Accion
+    FROM dbo.Tipos_Movimiento tipo
+    WHERE tipo.Id = @inIdTipoMovimiento;
+
+    SELECT @Saldo = cuenta.Saldo
+    FROM #Cuentas cuenta
+    WHERE cuenta.NumeroCuenta = @inNumeroCuenta;
+
+
+    BEGIN TRY
+        IF @Accion = 'CREDITO'
+        BEGIN
+            SET @NuevoSaldo = @Saldo + @inMonto;
+            SET @Codigo = 1; -- Código de éxito para crédito
+        END
+        ELSE IF @Accion = 'DEBITO'
+        BEGIN
+            SET @NuevoSaldo = @Saldo - @inMonto;
+            IF @NuevoSaldo < 0
+            BEGIN
+                SET @outAplicado = 0;
+                SET @outMonto = 0;
+                SET @Codigo = 2; -- Código de error por saldo insuficiente
+                RETURN;
+            END
+            SET @Codigo = 1; -- Código de éxito para débito
+        END
+
+        INSERT INTO #Movimientos
+            (NumeroCuenta, IdEstadoCuenta, IdTipoMovimiento, Fecha, Monto, Descripcion, NuevoSaldo, Aplicado)
+        VALUES
+            (@inNumeroCuenta, @IdEstadoCuenta, @inIdTipoMovimiento, @InFecha, @inMonto,
+             @inDescripcion, @NuevoSaldo, 1);
+
+        UPDATE #EstadosCuentaCierre
+        SET saldo_final = @NuevoSaldo
+        WHERE IdEstadoCuenta = @IdEstadoCuenta;
+
+        UPDATE #Cuentas
+        SET Saldo = @NuevoSaldo
+        WHERE NumeroCuenta = @inNumeroCuenta;
+
+
+        SET @outAplicado = 1;
+        SET @outMonto = @inMonto;
+
+
+    END TRY
+    BEGIN CATCH
+        PRINT 'Error al aplicar el movimiento: ' + ERROR_MESSAGE();
+        SET @outAplicado = 0;
+        INSERT INTO dbo.ErrorLog (Fecha, Mensaje, CodigoError, StackTrace)
+        VALUES (GETDATE(), 'Error al aplicar el movimiento: ' + ERROR_MESSAGE(), 500003,
+            CONCAT(ERROR_PROCEDURE(), ' - Linea:', ERROR_LINE(), ' - ', ERROR_SEVERITY(), ' - ', ERROR_STATE()));
+
+
+    END CATCH;
+    
+END;

@@ -3,7 +3,7 @@ GO
 
 SET XACT_ABORT ON;
 
-BEGIN TRAN;
+BEGIN TRANSACTION;
 
 DELETE FROM dbo.FechaProcesada;
 DELETE FROM dbo.Bitacora;
