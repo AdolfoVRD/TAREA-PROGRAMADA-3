@@ -183,19 +183,9 @@ BEGIN
             (NumeroCuenta, IdEstadoCuenta, IdTipoMovimiento, Fecha, Monto, Descripcion, NuevoSaldo, Aplicado)
         VALUES
             (@inNumeroCuenta, @IdEstadoCuenta, @inIdTipoMovimiento, @InFecha, @inMonto,
-             @inDescripcion, @NuevoSaldo, 1);
+             @inDescripcion, @NuevoSaldo, 0);
 
-        UPDATE #EstadosCuentaCierre
-        SET saldo_final = @NuevoSaldo
-        WHERE IdEstadoCuenta = @IdEstadoCuenta;
-
-        UPDATE #Cuentas
-        SET Saldo = @NuevoSaldo
-        WHERE NumeroCuenta = @inNumeroCuenta;
-
-
-        SET @outAplicado = 1;
-        SET @outMonto = @inMonto;
+        
 
 
     END TRY
