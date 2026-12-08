@@ -264,8 +264,9 @@ BEGIN
                     INSERT INTO dbo.Movimiento (NumeroCuenta, IdEstadoCuenta, IdTipoMovimiento, Fecha, Monto, Descripcion, NuevoSaldo)
                     SELECT NumeroCuenta, IdEstadoCuenta, IdTipoMovimiento, Fecha, Monto, Descripcion, NuevoSaldo
                     FROM #Movimientos
+                    WHERE Fecha = @Fecha
                     ORDER BY Id;
-
+                    
                     -- Se actualizan los estados de cuenta abiertos a la tabla real
                     UPDATE estado
                     SET saldoMinimo = temporal.saldoMinimo,
@@ -276,7 +277,7 @@ BEGIN
                         EstaAbierto = temporal.EstaAbierto
                     FROM dbo.Estado_de_Cuenta estado
                     JOIN #EstadosCuentaCierre temporal ON temporal.IdEstadoCuenta = estado.IdEstadoCuenta;
-
+                    
                     UPDATE cuenta
                     SET Saldo = temporal.Saldo
                     FROM dbo.Cuenta cuenta
@@ -288,7 +289,9 @@ BEGIN
                     JOIN #Cuentas cuenta ON cuenta.NumeroCuenta = estado.NumeroCuenta
                     WHERE estado.EstaAbierto = 0
                       AND estado.fechafin = @Fecha;
-                    
+                    TRUNCATE TABLE #Cuentas;
+                    TRUNCATE TABLE #EstadosCuentaCierre;
+                    TRUNCATE TABLE #Movimientos;
             COMMIT TRANSACTION;
             
 
