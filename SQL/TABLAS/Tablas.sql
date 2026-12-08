@@ -61,3 +61,14 @@ CREATE TABLE dbo.ErrorLog(
     CodigoError NVARCHAR(256) NULL,
     StackTrace NVARCHAR(MAX) NULL
 );
+
+CREATE TABLE dbo.Comprobante(
+    Id INT PRIMARY KEY IDENTITY(1,1),
+    Fecha DATETIME NOT NULL DEFAULT GETDATE(),
+    NumeroCuenta VARCHAR(64) NOT NULL,
+    IdTipoMovimiento INT NOT NULL,
+    Monto DECIMAL(12,2) NOT NULL,
+    SaldoAnterior DECIMAL(12,2) NOT NULL,
+    SaldoNuevo DECIMAL(12,2) NOT NULL,
+    FOREIGN KEY (IdTipoMovimiento) REFERENCES dbo.Tipos_Movimiento(Id)
+);

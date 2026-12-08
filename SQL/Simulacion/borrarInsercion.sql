@@ -5,6 +5,7 @@ SET XACT_ABORT ON;
 
 BEGIN TRANSACTION;
 
+DELETE FROM dbo.Comprobante;
 DELETE FROM dbo.FechaProcesada;
 DELETE FROM dbo.Bitacora;
 DELETE FROM dbo.Movimiento;
@@ -26,3 +27,5 @@ DBCC CHECKIDENT ('dbo.Persona', RESEED, 0);
 
 COMMIT;
 GO
+
+SELECT * FROM dbo.ErrorLog
